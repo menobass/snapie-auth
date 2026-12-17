@@ -511,7 +511,7 @@ const { user } = await res.json()</pre>
       <h2 id="hive-sign-message">POST /hive/sign-message</h2>
       <div class="endpoint">
         <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/hive/sign-message</span><span class="auth-badge auth-session">Session</span><span class="auth-badge auth-csrf">CSRF</span></div>
-        <p>Sign an arbitrary message with the user's Hive posting key. Custodial: server signs silently. Emancipated: returns the message for client signing. 30 req/min.</p>
+        <p>Sign a message with posting authority for the user. Custodial: server signs silently with the user's own posting key. Emancipated: signed with Snapie's posting authority, and only when the message is bound to the user: it must start with <code>&lt;context&gt;:&lt;username&gt;:</code> (e.g. <code>snapie-chat:alice:2f1c…</code>), otherwise <code>403 message_not_bound</code>. 30 req/min.</p>
         <table><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
         <tbody><tr><td>message</td><td>string</td><td>The message to sign. Max 512 chars.</td></tr></tbody></table>
         <pre>// Custodial
@@ -532,6 +532,7 @@ aioha.signMessage(message, KeyTypes.Posting)</pre>
         <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/hive/broadcast</span><span class="auth-badge auth-session">Session</span><span class="auth-badge auth-csrf">CSRF</span></div>
         <p>Sign and broadcast a posting-level Hive operation using Snapie's posting authority. Works for all users (custodial and emancipated). 60 req/min.</p>
         <p>Allowed op types: <code>vote</code>, <code>comment</code>, <code>delete_comment</code>, <code>custom_json</code>, <code>claim_reward_balance</code>.</p>
+        <p>The operation must act only as the logged-in user (<code>voter</code>, <code>author</code>, <code>account</code>, or every <code>required_posting_auths</code> entry; <code>required_auths</code> must be empty). Anything else is refused with <code>403 op_not_allowed</code>.</p>
         <table><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
         <tbody>
           <tr><td>op</td><td>array</td><td>A 2-element array: <code>["op_type", { ...fields }]</code></td></tr>
