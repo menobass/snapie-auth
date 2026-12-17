@@ -278,6 +278,7 @@ Active-level ops (everything except `broadcast`, `claim-rewards`, and `sign-mess
 | POST | `/api/internal/provision-account` | Create account without user session |
 | GET | `/api/internal/jobs/:jobId` | Poll + retrieve keys (one-shot) |
 | POST | `/api/internal/issue-sponsor-token` | Gift a free account to an email |
+| POST | `/api/internal/scheduled-broadcast` | Publish a user's scheduled post/snap with @snapie's posting authority. Body `{ username, operations }`: a `comment` by `username`, optionally followed by its `comment_options`; nothing else. Refused unless the user granted @snapie posting authority and isn't admin-disabled. |
 
 ---
 
