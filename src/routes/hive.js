@@ -7,6 +7,7 @@ import { getUserById } from '../services/users.js'
 import { deriveServerKey, decryptKey } from '../services/key-crypto.js'
 import { broadcastLog } from '../services/db.js'
 import { getAccountValue, isEmancipationRequired } from '../services/account-value.js'
+import { messageBoundToUser, opActsOnlyAs } from '../services/op-actor.js'
 import { ObjectId } from 'mongodb'
 
 const router = Router()
@@ -70,6 +71,13 @@ router.post('/broadcast', authMiddleware, csrfMiddleware, asyncMw(async (req, re
   const opType = op[0]
   if (NEVER_SIGN.has(opType) || !POSTING_OPS.has(opType)) {
     return res.status(403).json({ error: 'op_not_allowed' })
+  }
+
+  // @snapie's key can sign as any account that granted @snapie posting
+  // authority, so the op must act as the logged-in user and nobody else.
+  if (!opActsOnlyAs(op, user.hiveUsername)) {
+    await logOp(user._id, user.hiveUsername, opType, 'posting', user.custodyMode, null, false, 'actor_mismatch', req.ip)
+    return res.status(403).json({ error: 'op_not_allowed', detail: 'operation must act as your own account' })
   }
 
   if (opType === 'account_update2') {
@@ -430,6 +438,11 @@ router.post('/sign-message', authMiddleware, csrfMiddleware, asyncMw(async (req,
   }
 
   if (user.custodyMode === 'emancipated') {
+    // @snapie's signature passes as posting authority for every account that
+    // granted @snapie, so only sign messages bound to this user.
+    if (!messageBoundToUser(message, user.hiveUsername)) {
+      return res.status(403).json({ error: 'message_not_bound', detail: 'message must start with "<context>:<your-username>:"' })
+    }
     try {
       const signature = signMessage(message, process.env.SNAPIE_POSTING_KEY)
       return res.json({ signature, account: user.hiveUsername })
