@@ -2,9 +2,10 @@ import { Router } from 'express'
 import crypto from 'crypto'
 import { asyncMw } from '../services/async-middleware.js'
 import { createJob, getJobForUser, isValidHiveUsername, checkUsernameAvailability } from '../services/account-jobs.js'
-import { isValidHivePubKey, getAccount } from '../services/hive.js'
+import { isValidHivePubKey, getAccount, broadcastOps, hiveErr, isRcError } from '../services/hive.js'
+import { opActsOnlyAs } from '../services/op-actor.js'
 import { issueToken } from '../services/sponsor-tokens.js'
-import { users, accountJobs } from '../services/db.js'
+import { users, accountJobs, broadcastLog } from '../services/db.js'
 import { hashEmail, upsertUser } from '../services/users.js'
 import { deriveServerKey, decryptKey } from '../services/key-crypto.js'
 import { ObjectId } from 'mongodb'
@@ -193,6 +194,79 @@ router.post('/issue-sponsor-token', asyncMw(async (req, res) => {
   })
 
   res.status(201).json({ tokenId: token._id, email, note: token.note, expiresAt: token.expiresAt })
+}))
+
+// POST /api/internal/scheduled-broadcast
+// Publishes a post or snap a user scheduled in a Snapie app, at its publish
+// time, when the user is not online. Signed with @snapie's posting key, which
+// works because the user granted @snapie posting authority (the app checks
+// that before accepting the schedule; it is re-checked here).
+//
+// Narrow on purpose — a caller holding INTERNAL_API_KEY can name any user:
+//   - only `comment`, optionally followed by that comment's `comment_options`
+//   - every op must act only as `username`
+//   - refused for admin-disabled Snapie Auth users
+//
+// Body:    { username: string, operations: [[name, body], ...] }
+// Returns: { txId } | 400 invalid_* | 403 account_disabled / not_authorized
+//          | 503 insufficient_rc | 502 { error: <hive error> }
+const SCHEDULED_OPS = ['comment', 'comment_options']
+
+export function validateScheduledOps(username, operations) {
+  if (!Array.isArray(operations) || operations.length < 1 || operations.length > 2) return 'invalid_operations'
+  if (!operations.every(op => Array.isArray(op) && op.length === 2 && op[1] && typeof op[1] === 'object')) return 'invalid_operations'
+  if (operations[0][0] !== 'comment') return 'first_op_must_be_comment'
+  if (operations.length === 2) {
+    if (operations[1][0] !== 'comment_options') return 'second_op_must_be_comment_options'
+    if (operations[1][1].permlink !== operations[0][1].permlink) return 'options_mismatch'
+  }
+  if (!operations.every(op => SCHEDULED_OPS.includes(op[0]) && opActsOnlyAs(op, username))) return 'actor_mismatch'
+  return null
+}
+
+router.post('/scheduled-broadcast', asyncMw(async (req, res) => {
+  const { username, operations } = req.body || {}
+  if (!isValidHiveUsername(username)) return res.status(400).json({ error: 'invalid_username' })
+
+  const invalid = validateScheduledOps(username, operations)
+  if (invalid) return res.status(400).json({ error: invalid })
+
+  const user = await users().findOne({ hiveUsername: username })
+  if (user?.disabled) return res.status(403).json({ error: 'account_disabled' })
+
+  const snapie = process.env.SNAPIE_ACCOUNT
+  const account = await getAccount(username)
+  const threshold = account?.posting?.weight_threshold ?? 1
+  const granted = account?.posting?.account_auths?.some(([name, weight]) => name === snapie && weight >= threshold)
+  if (!granted) return res.status(403).json({ error: 'not_authorized' })
+
+  const log = (txId, error) => broadcastLog().insertOne({
+    userId: user?._id ?? null,
+    hiveUsername: username,
+    opType: operations.map(op => op[0]).join('+'),
+    opClass: 'posting',
+    custodyMode: user?.custodyMode ?? null,
+    source: 'internal-scheduled',
+    txId: txId || null,
+    success: !error,
+    error: error || null,
+    ip: req.ip,
+    createdAt: new Date()
+  }).catch(() => {})
+
+  try {
+    const result = await broadcastOps(operations, process.env.SNAPIE_POSTING_KEY)
+    await log(result.id, null)
+    res.json({ txId: result.id })
+  } catch (err) {
+    if (isRcError(err)) {
+      await log(null, 'insufficient_rc')
+      return res.status(503).json({ error: 'insufficient_rc' })
+    }
+    const errMsg = hiveErr(err)
+    await log(null, errMsg)
+    res.status(502).json({ error: errMsg })
+  }
 }))
 
 export default router
